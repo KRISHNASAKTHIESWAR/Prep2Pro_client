@@ -1,30 +1,91 @@
-import { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { MessageCircle, Play, Pause, RotateCcw, Clock, Upload } from "lucide-react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { MessageCircle, Pause, RotateCcw, Clock, Upload } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
-const AIInterview = () => {
+const AIInterview: React.FC = () => {
   const [isInterviewActive, setIsInterviewActive] = useState(false);
   const [interviewConfig, setInterviewConfig] = useState({
     domain: "",
     experience: "",
     position: "",
-    resumeFile: null as File | null
+    resumeFile: null as File | null,
   });
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [currentQuestion, setCurrentQuestion] = useState("");
-  const [questionCount, setQuestionCount] = useState(0);
+  const [questionCount, setQuestionCount] = useState(1);
   const [interviewTime, setInterviewTime] = useState(0);
-  const [chatHistory, setChatHistory] = useState<Array<{type: 'question' | 'answer', content: string, timestamp: string}>>([]);
+  const [chatHistory, setChatHistory] = useState<
+    { type: "question" | "answer"; content: string; timestamp: string }[]
+  >([]);
+  const [userInput, setUserInput] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [improvements, setImprovements] = useState<string | null>(null);
+  const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { toast } = useToast();
 
-  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file && file.type === 'application/pdf') {
-      setInterviewConfig(prev => ({ ...prev, resumeFile: file }));
+  // --- Dynamic round mapping ---
+  const roundOptions: Record<string, { value: string; label: string }[]> = {
+    SDE: [
+      { value: "TECHNICAL_1", label: "Technical 1 (Coding)" },
+      { value: "TECHNICAL_2", label: "Technical 2 (Conceptual)" },
+      { value: "HR", label: "HR" },
+    ],
+    FSD: [
+      { value: "TECHNICAL", label: "Technical" },
+      { value: "HR", label: "HR" },
+    ],
+    DS: [
+      { value: "TECHNICAL", label: "Technical" },
+      { value: "HR", label: "HR" },
+    ],
+  };
+
+  // Timer effect for interview duration
+  useEffect(() => {
+    if (isInterviewActive) {
+      timerRef.current = setInterval(
+        () => setInterviewTime((prev) => prev + 1),
+        1000
+      );
+    } else if (timerRef.current) {
+      clearInterval(timerRef.current);
+    }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, [isInterviewActive]);
+
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, "0")}:${secs
+      .toString()
+      .padStart(2, "0")}`;
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      if (file.type !== "application/pdf") {
+        toast({
+          title: "Invalid file format",
+          description: "Please upload a PDF file only.",
+          variant: "destructive",
+        });
+        return;
+      }
+      setInterviewConfig((prev) => ({ ...prev, resumeFile: file }));
       toast({
         title: "Resume uploaded",
         description: "Your resume will be used for context-based questions.",
@@ -32,8 +93,12 @@ const AIInterview = () => {
     }
   };
 
-  const startInterview = () => {
-    if (!interviewConfig.domain || !interviewConfig.experience || !interviewConfig.position) {
+  const startInterview = async () => {
+    if (
+      !interviewConfig.domain ||
+      !interviewConfig.experience ||
+      !interviewConfig.position
+    ) {
       toast({
         title: "Missing information",
         description: "Please fill in all required fields.",
@@ -42,59 +107,144 @@ const AIInterview = () => {
       return;
     }
 
-    setIsInterviewActive(true);
-    setQuestionCount(1);
-    setCurrentQuestion("Tell me about yourself and what interests you about this position.");
-    setChatHistory([{
-      type: 'question',
-      content: "Tell me about yourself and what interests you about this position.",
-      timestamp: new Date().toLocaleTimeString()
-    }]);
-    
-    // Start timer
-    const timer = setInterval(() => {
-      setInterviewTime(prev => prev + 1);
-    }, 1000);
+    setIsLoading(true);
 
-    toast({
-      title: "Interview started!",
-      description: "Good luck! Take your time to answer each question.",
-    });
-  };
+    try {
+      const formData = new FormData();
+      formData.append("domain", interviewConfig.domain);
+      formData.append("type", interviewConfig.experience);
+      if (interviewConfig.resumeFile)
+        formData.append("resume", interviewConfig.resumeFile);
 
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  };
+      const res = await fetch("http://localhost:5000/interview/initialize", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
 
-  const mockQuestions = [
-    "Tell me about yourself and what interests you about this position.",
-    "Describe a challenging project you've worked on recently.",
-    "How do you handle tight deadlines and pressure?",
-    "What are your greatest strengths and how do they apply to this role?",
-    "Where do you see yourself in 5 years?",
-    "Why are you looking to leave your current position?",
-    "What questions do you have for me about the company or role?"
-  ];
+      setSessionId(data.session_id);
+      setIsInterviewActive(true);
+      setQuestionCount(1);
+      const firstQuestion =
+        data.interviewer_response?.[0]?.content || "Welcome! Let's begin.";
+      setCurrentQuestion(firstQuestion);
+      setChatHistory([
+        {
+          type: "question",
+          content: firstQuestion,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+      setInterviewTime(0);
+      setImprovements(null);
 
-  const nextQuestion = () => {
-    if (questionCount < mockQuestions.length) {
-      const newQuestion = mockQuestions[questionCount];
-      setCurrentQuestion(newQuestion);
-      setQuestionCount(prev => prev + 1);
-      setChatHistory(prev => [...prev, {
-        type: 'question',
-        content: newQuestion,
-        timestamp: new Date().toLocaleTimeString()
-      }]);
-    } else {
-      endInterview();
+      toast({
+        title: "Interview started!",
+        description: "Good luck! Take your time to answer each question.",
+      });
+    } catch (err: any) {
+      toast({
+        title: "Initialization failed",
+        description: err.message || "Could not start the interview.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  const endInterview = () => {
+  const getImprovements = async (currSessionId: string) => {
+    try {
+      const formData = new FormData();
+      formData.append("session_id", currSessionId);
+
+      const res = await fetch("http://localhost:5000/interview/improvements", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json();
+
+      if (res.ok && data.improvements) {
+        setImprovements(data.improvements);
+      }
+    } catch {
+      // Optional toast for failure
+    }
+  };
+
+  const submitAnswer = async () => {
+    if (!sessionId || !userInput.trim()) return;
+
+    setIsLoading(true);
+
+    try {
+      const formData = new FormData();
+      formData.append("session_id", sessionId);
+      formData.append("user_answer", userInput);
+
+      const res = await fetch("http://localhost:5000/interview/next_question", {
+        method: "POST",
+        body: formData,
+      });
+
+      if (res.status === 408) {
+        const data = await res.json();
+        setChatHistory((prev) => [
+          ...prev,
+          {
+            type: "answer",
+            content: userInput,
+            timestamp: new Date().toLocaleTimeString(),
+          },
+          {
+            type: "question",
+            content: data.message,
+            timestamp: new Date().toLocaleTimeString(),
+          },
+        ]);
+        setIsInterviewActive(false);
+        setCurrentQuestion(data.message);
+        await getImprovements(sessionId);
+        setSessionId(null);
+        setUserInput("");
+        return;
+      }
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          type: "answer",
+          content: userInput,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+        {
+          type: "question",
+          content: data.question,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+      setCurrentQuestion(data.question);
+      setQuestionCount((prev) => prev + 1);
+      setUserInput("");
+    } catch (err: any) {
+      toast({
+        title: "Error submitting answer",
+        description: err.message || "Could not proceed to next question.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const endInterview = async () => {
     setIsInterviewActive(false);
+    if (sessionId) await getImprovements(sessionId);
+    if (timerRef.current) clearInterval(timerRef.current);
     toast({
       title: "Interview completed!",
       description: "Great job! Check your dashboard for detailed feedback.",
@@ -108,64 +258,100 @@ const AIInterview = () => {
           {/* Header */}
           <div className="text-center mb-12 animate-fade-in">
             <h1 className="text-4xl font-bold mb-4">
-              AI Interview
-              <span className="text-gradient"> Practice</span>
+              AI Interview <span className="text-gradient">Practice</span>
             </h1>
             <p className="text-xl text-muted-foreground">
               Practice with AI-powered interviews tailored to your experience and domain
             </p>
           </div>
 
-          {!isInterviewActive ? (
-            /* Setup Section */
+          {/* Setup Section */}
+          {!isInterviewActive && !improvements && (
             <div className="grid lg:grid-cols-2 gap-8">
               <Card className="card-elevated animate-slide-up">
                 <CardHeader>
                   <CardTitle>Interview Configuration</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-6">
+                  {/* Domain select */}
                   <div>
                     <Label htmlFor="domain">Domain/Industry</Label>
-                    <Select onValueChange={(value) => setInterviewConfig(prev => ({ ...prev, domain: value }))}>
+                    <Select
+                      onValueChange={(value) =>
+                        setInterviewConfig((prev) => ({
+                          ...prev,
+                          domain: value,
+                          experience: "", // Reset round on domain change
+                        }))
+                      }
+                      value={interviewConfig.domain}
+                    >
                       <SelectTrigger>
                         <SelectValue placeholder="Select your domain" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="software-engineering">Software Engineering</SelectItem>
-                        <SelectItem value="data-science">Data Science</SelectItem>
-                        <SelectItem value="product-management">Product Management</SelectItem>
-                        <SelectItem value="marketing">Digital Marketing</SelectItem>
-                        <SelectItem value="finance">Finance</SelectItem>
-                        <SelectItem value="consulting">Consulting</SelectItem>
+                        <SelectItem value="SDE">
+                          Software Development Engineer (SDE)
+                        </SelectItem>
+                        <SelectItem value="FSD">
+                          Full Stack Developer (FSD)
+                        </SelectItem>
+                        <SelectItem value="DS">
+                          Data Scientist (DS)
+                        </SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
-
+                  {/* Round/Experience select */}
                   <div>
-                    <Label htmlFor="experience">Experience Level</Label>
-                    <Select onValueChange={(value) => setInterviewConfig(prev => ({ ...prev, experience: value }))}>
+                    <Label htmlFor="experience">Interview Round</Label>
+                    <Select
+                      onValueChange={(value) =>
+                        setInterviewConfig((prev) => ({
+                          ...prev,
+                          experience: value,
+                        }))
+                      }
+                      value={interviewConfig.experience}
+                      disabled={!interviewConfig.domain}
+                    >
                       <SelectTrigger>
-                        <SelectValue placeholder="Select experience level" />
+                        <SelectValue
+                          placeholder={
+                            interviewConfig.domain
+                              ? "Select interview round"
+                              : "Select domain first"
+                          }
+                        />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="entry">Entry Level (0-2 years)</SelectItem>
-                        <SelectItem value="mid">Mid Level (2-5 years)</SelectItem>
-                        <SelectItem value="senior">Senior Level (5+ years)</SelectItem>
-                        <SelectItem value="lead">Lead/Manager (8+ years)</SelectItem>
+                        {interviewConfig.domain &&
+                          roundOptions[
+                            interviewConfig.domain as "SDE" | "FSD" | "DS"
+                          ].map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
                       </SelectContent>
                     </Select>
                   </div>
-
+                  {/* Position input */}
                   <div>
                     <Label htmlFor="position">Position Title</Label>
                     <Input
                       id="position"
                       placeholder="e.g., Senior Frontend Developer"
                       value={interviewConfig.position}
-                      onChange={(e) => setInterviewConfig(prev => ({ ...prev, position: e.target.value }))}
+                      onChange={(e) =>
+                        setInterviewConfig((prev) => ({
+                          ...prev,
+                          position: e.target.value,
+                        }))
+                      }
                     />
                   </div>
-
+                  {/* Resume input */}
                   <div>
                     <Label htmlFor="resume">Upload Resume (Optional)</Label>
                     <div className="mt-2">
@@ -180,23 +366,24 @@ const AIInterview = () => {
                         <div className="border-2 border-dashed border-border rounded-lg p-4 text-center hover:border-primary/50 transition-colors">
                           <Upload className="h-6 w-6 text-muted-foreground mx-auto mb-2" />
                           <p className="text-sm">
-                            {interviewConfig.resumeFile ? interviewConfig.resumeFile.name : "Upload for context-based questions"}
+                            {interviewConfig.resumeFile
+                              ? interviewConfig.resumeFile.name
+                              : "Upload for context-based questions"}
                           </p>
                         </div>
                       </label>
                     </div>
                   </div>
-
-                  <Button 
-                    onClick={startInterview} 
+                  <Button
+                    onClick={startInterview}
                     className="w-full btn-gradient py-6 text-lg"
+                    disabled={isLoading}
                   >
-                    <Play className="h-5 w-5 mr-2" />
                     Start Interview
                   </Button>
                 </CardContent>
               </Card>
-
+              {/* Expectation Card */}
               <Card className="card-elevated animate-slide-up">
                 <CardHeader>
                   <CardTitle>What to Expect</CardTitle>
@@ -209,45 +396,52 @@ const AIInterview = () => {
                       </div>
                       <div>
                         <h4 className="font-medium">Personalized Questions</h4>
-                        <p className="text-sm text-muted-foreground">Questions tailored to your experience level and domain</p>
+                        <p className="text-sm text-muted-foreground">
+                          Questions tailored to your experience level and domain
+                        </p>
                       </div>
                     </div>
-                    
                     <div className="flex items-start space-x-3">
                       <div className="w-6 h-6 bg-primary/10 rounded-full flex items-center justify-center mt-0.5">
                         <span className="text-xs font-bold text-primary">2</span>
                       </div>
                       <div>
                         <h4 className="font-medium">Context-Based Follow-ups</h4>
-                        <p className="text-sm text-muted-foreground">AI analyzes your answers for intelligent follow-up questions</p>
+                        <p className="text-sm text-muted-foreground">
+                          AI analyzes your answers for intelligent follow-up questions
+                        </p>
                       </div>
                     </div>
-                    
                     <div className="flex items-start space-x-3">
                       <div className="w-6 h-6 bg-primary/10 rounded-full flex items-center justify-center mt-0.5">
                         <span className="text-xs font-bold text-primary">3</span>
                       </div>
                       <div>
                         <h4 className="font-medium">Real-time Feedback</h4>
-                        <p className="text-sm text-muted-foreground">Get instant feedback on your answers and communication</p>
+                        <p className="text-sm text-muted-foreground">
+                          Get instant feedback on your answers and communication
+                        </p>
                       </div>
                     </div>
-                    
                     <div className="flex items-start space-x-3">
                       <div className="w-6 h-6 bg-primary/10 rounded-full flex items-center justify-center mt-0.5">
                         <span className="text-xs font-bold text-primary">4</span>
                       </div>
                       <div>
                         <h4 className="font-medium">Performance Analytics</h4>
-                        <p className="text-sm text-muted-foreground">Detailed analysis of your interview performance</p>
+                        <p className="text-sm text-muted-foreground">
+                          Detailed analysis of your interview performance
+                        </p>
                       </div>
                     </div>
                   </div>
                 </CardContent>
               </Card>
             </div>
-          ) : (
-            /* Interview Interface */
+          )}
+
+          {/* Interview Interface */}
+          {isInterviewActive && (
             <div className="space-y-6">
               {/* Interview Header */}
               <Card className="card-elevated animate-fade-in">
@@ -256,10 +450,12 @@ const AIInterview = () => {
                     <div className="flex items-center space-x-4">
                       <div className="flex items-center space-x-2">
                         <Clock className="h-5 w-5 text-primary" />
-                        <span className="font-mono text-lg">{formatTime(interviewTime)}</span>
+                        <span className="font-mono text-lg">
+                          {formatTime(interviewTime)}
+                        </span>
                       </div>
                       <div className="text-muted-foreground">
-                        Question {questionCount} of {mockQuestions.length}
+                        Question {questionCount}
                       </div>
                     </div>
                     <div className="flex items-center space-x-2">
@@ -267,7 +463,11 @@ const AIInterview = () => {
                         <Pause className="h-4 w-4 mr-1" />
                         End
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => setInterviewTime(0)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setInterviewTime(0)}
+                      >
                         <RotateCcw className="h-4 w-4" />
                       </Button>
                     </div>
@@ -287,9 +487,22 @@ const AIInterview = () => {
                   <div className="text-lg leading-relaxed mb-6">
                     {currentQuestion}
                   </div>
-                  <div className="flex justify-center space-x-4">
-                    <Button onClick={nextQuestion} className="btn-gradient">
-                      {questionCount < mockQuestions.length ? "Next Question" : "Finish Interview"}
+                  <div className="flex flex-col space-y-2">
+                    <Input
+                      value={userInput}
+                      onChange={(e) => setUserInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") submitAnswer();
+                      }}
+                      placeholder="Type your answer and press Enter"
+                      disabled={isLoading || !isInterviewActive}
+                    />
+                    <Button
+                      onClick={submitAnswer}
+                      className="btn-gradient"
+                      disabled={isLoading || !userInput.trim()}
+                    >
+                      {isLoading ? "Loading..." : "Submit Answer"}
                     </Button>
                   </div>
                 </CardContent>
@@ -303,12 +516,21 @@ const AIInterview = () => {
                 <CardContent>
                   <div className="space-y-4 max-h-64 overflow-y-auto">
                     {chatHistory.map((item, index) => (
-                      <div key={index} className={`p-3 rounded-lg ${item.type === 'question' ? 'bg-primary/5 border-l-4 border-primary' : 'bg-muted'}`}>
+                      <div
+                        key={index}
+                        className={`p-3 rounded-lg ${
+                          item.type === "question"
+                            ? "bg-primary/5 border-l-4 border-primary"
+                            : "bg-muted"
+                        }`}
+                      >
                         <div className="flex items-center justify-between mb-2">
                           <span className="text-sm font-medium">
-                            {item.type === 'question' ? 'AI Interviewer' : 'You'}
+                            {item.type === "question" ? "AI Interviewer" : "You"}
                           </span>
-                          <span className="text-xs text-muted-foreground">{item.timestamp}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {item.timestamp}
+                          </span>
                         </div>
                         <p className="text-sm">{item.content}</p>
                       </div>
@@ -317,6 +539,20 @@ const AIInterview = () => {
                 </CardContent>
               </Card>
             </div>
+          )}
+
+          {/* Improvements / Feedback Display */}
+          {!isInterviewActive && improvements && (
+            <Card className="mt-8 card-elevated">
+              <CardHeader>
+                <CardTitle>Feedback and Improvements</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <pre className="whitespace-pre-wrap text-sm">
+                  {improvements}
+                </pre>
+              </CardContent>
+            </Card>
           )}
         </div>
       </div>
