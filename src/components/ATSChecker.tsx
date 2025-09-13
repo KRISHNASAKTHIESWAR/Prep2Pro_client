@@ -32,42 +32,50 @@ const ATSChecker = () => {
   };
 
   const analyzeResume = async () => {
-    if (!file || !jobDescription.trim()) {
-      toast({
-        title: "Missing information",
-        description: "Please upload a resume and provide job description.",
-        variant: "destructive",
-      });
-      return;
+  if (!file || !jobDescription.trim()) {
+    toast({
+      title: "Missing information",
+      description: "Please upload a resume and provide job description.",
+      variant: "destructive",
+    });
+    return;
+  }
+
+  setIsAnalyzing(true);
+  setResults(null);
+
+  try {
+    const formData = new FormData();
+    formData.append("resume", file);
+    formData.append("job_description", jobDescription);
+
+    const response = await fetch("http://localhost:5000/resume/evaluate_resume", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!response.ok) {
+      const err = await response.json();
+      throw new Error(err.error || "Failed to analyze resume");
     }
 
-    setIsAnalyzing(true);
-    
-    // Simulate API call
-    setTimeout(() => {
-      setResults({
-        score: 85,
-        keywords: {
-          matched: 12,
-          missing: 3,
-          suggestions: ["React", "TypeScript", "Node.js"]
-        },
-        formatting: {
-          score: 92,
-          issues: ["Consider using bullet points", "Reduce font size variations"]
-        },
-        sections: {
-          score: 78,
-          missing: ["Skills section could be more prominent"]
-        }
-      });
-      setIsAnalyzing(false);
-      toast({
-        title: "Analysis complete!",
-        description: "Your resume has been successfully analyzed.",
-      });
-    }, 3000);
-  };
+    const data = await response.json();
+    setResults(data);
+
+    toast({
+      title: "Analysis complete!",
+      description: "Your resume has been successfully analyzed.",
+    });
+  } catch (err: any) {
+    toast({
+      title: "Analysis failed",
+      description: err.message || "An error occurred during analysis.",
+      variant: "destructive",
+    });
+  } finally {
+    setIsAnalyzing(false);
+  }
+};
 
   const getScoreColor = (score: number) => {
     if (score >= 80) return "text-success";
@@ -163,108 +171,89 @@ const ATSChecker = () => {
             </div>
 
             {/* Results Section */}
-            <div className="space-y-6">
-              {results ? (
-                <>
-                  {/* Overall Score */}
-                  <Card className="card-elevated animate-fade-in">
-                    <CardHeader>
-                      <CardTitle>Overall ATS Score</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <div className="text-center">
-                        <div className={`text-6xl font-bold mb-4 ${getScoreColor(results.score)}`}>
-                          {results.score}%
-                        </div>
-                        <Progress value={results.score} className="mb-4" />
-                        <p className="text-muted-foreground">
-                          {results.score >= 80 
-                            ? "Excellent! Your resume is well-optimized."
-                            : results.score >= 60
-                            ? "Good, but there's room for improvement."
-                            : "Needs significant optimization."
-                          }
-                        </p>
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  {/* Detailed Analysis */}
-                  <Card className="card-elevated animate-slide-up">
-                    <CardHeader>
-                      <CardTitle>Detailed Analysis</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-6">
-                      {/* Keywords */}
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <h4 className="font-semibold">Keywords Match</h4>
-                          <span className={`font-bold ${getScoreColor((results.keywords.matched / (results.keywords.matched + results.keywords.missing)) * 100)}`}>
-                            {results.keywords.matched}/{results.keywords.matched + results.keywords.missing}
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          <div className="flex items-center space-x-2">
-                            <CheckCircle className="h-4 w-4 text-success" />
-                            <span className="text-sm">Matched {results.keywords.matched} keywords</span>
-                          </div>
-                          <div className="flex items-center space-x-2">
-                            <AlertCircle className="h-4 w-4 text-warning" />
-                            <span className="text-sm">Missing: {results.keywords.suggestions.join(", ")}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Formatting */}
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <h4 className="font-semibold">Format Score</h4>
-                          <span className={`font-bold ${getScoreColor(results.formatting.score)}`}>
-                            {results.formatting.score}%
-                          </span>
-                        </div>
-                        <div className="space-y-1">
-                          {results.formatting.issues.map((issue: string, index: number) => (
-                            <div key={index} className="flex items-center space-x-2">
-                              <AlertCircle className="h-4 w-4 text-warning" />
-                              <span className="text-sm">{issue}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Sections */}
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <h4 className="font-semibold">Content Structure</h4>
-                          <span className={`font-bold ${getScoreColor(results.sections.score)}`}>
-                            {results.sections.score}%
-                          </span>
-                        </div>
-                        <div className="space-y-1">
-                          {results.sections.missing.map((item: string, index: number) => (
-                            <div key={index} className="flex items-center space-x-2">
-                              <AlertCircle className="h-4 w-4 text-warning" />
-                              <span className="text-sm">{item}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                </>
-              ) : (
-                <Card className="card-elevated animate-fade-in">
-                  <CardContent className="py-16 text-center">
-                    <TrendingUp className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
-                    <h3 className="text-lg font-semibold mb-2">Ready to Analyze</h3>
-                    <p className="text-muted-foreground">
-                      Upload your resume and job description to get started
-                    </p>
-                  </CardContent>
-                </Card>
-              )}
+<div className="space-y-6">
+  {results ? (
+    <>
+      {/* Overall Score */}
+      <Card className="card-elevated animate-fade-in">
+        <CardHeader>
+          <CardTitle>Overall ATS Score</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-center">
+            <div className={`text-6xl font-bold mb-4 ${getScoreColor(Number(results.ats_score))}`}>
+              {Number(results.ats_score).toFixed(2)}%
             </div>
+            <Progress value={Number(results.ats_score)} className="mb-4" />
+            <p className="text-muted-foreground">
+              {Number(results.ats_score) >= 80 
+                ? "Excellent! Your resume is well-optimized."
+                : Number(results.ats_score) >= 60
+                ? "Good, but there's room for improvement."
+                : "Needs significant optimization."
+              }
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Score Breakdown */}
+      <Card className="card-elevated animate-slide-up">
+        <CardHeader>
+          <CardTitle>ATS Score Breakdown</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-6">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold">Grammar Score</span>
+              <span className={`font-bold ${getScoreColor(Number(results["ats-score-breakdown"]?.["grammar-score"] || 0))}`}>
+                {Number(results["ats-score-breakdown"]?.["grammar-score"] || 0).toFixed(1)}%
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-semibold">Keyword Score</span>
+              <span className={`font-bold ${getScoreColor(Number(results["ats-score-breakdown"]?.["keyword-score"]) * 100)}`}>
+                {(Number(results["ats-score-breakdown"]?.["keyword-score"] || 0) * 100).toFixed(1)}%
+
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-semibold">Layout Score</span>
+              <span className={`font-bold ${getScoreColor(Number(results["ats-score-breakdown"]?.["layout-score"] || 0))}`}>
+                {Number(results["ats-score-breakdown"]?.["layout-score"] || 0).toFixed(1)}%
+              </span>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Suggestions */}
+      <Card className="card-elevated animate-slide-up">
+        <CardHeader>
+          <CardTitle>Suggestions & Feedback</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ul className="list-disc list-inside space-y-2 text-left">
+            {Array.isArray(results.suggestions) && results.suggestions.map((suggestion: string, idx: number) => (
+              <li key={idx} className="text-muted-foreground">{suggestion}</li>
+            ))}
+          </ul>
+        </CardContent>
+      </Card>
+    </>
+  ) : (
+    <Card className="card-elevated animate-fade-in">
+      <CardContent className="py-16 text-center">
+        <TrendingUp className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
+        <h3 className="text-lg font-semibold mb-2">Ready to Analyze</h3>
+        <p className="text-muted-foreground">
+          Upload your resume and job description to get started
+        </p>
+      </CardContent>
+    </Card>
+  )}
+</div>
+
           </div>
         </div>
       </div>
