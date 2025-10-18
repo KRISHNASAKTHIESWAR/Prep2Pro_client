@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
+import { flushSync } from "react-dom";
+import { io, Socket } from "socket.io-client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +16,7 @@ import { MessageCircle, Pause, RotateCcw, Clock, Upload } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 const AIInterview: React.FC = () => {
+  const chatBoxRef = useRef<HTMLDivElement | null>(null);
   const [isInterviewActive, setIsInterviewActive] = useState(false);
   const [interviewConfig, setInterviewConfig] = useState({
     domain: "",
@@ -33,6 +36,130 @@ const AIInterview: React.FC = () => {
   const [improvements, setImprovements] = useState<string | null>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { toast } = useToast();
+  const socketRef = useRef<Socket | null>(null);
+  const questionBufferRef = useRef<string>("");
+  const chunkTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // WebSocket connection setup (run once)
+  useEffect(() => {
+    socketRef.current = io("http://localhost:5000", {
+      transports: ['websocket', 'polling'], // Try websocket first, fallback to polling
+      upgrade: true,
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionAttempts: 5
+    });
+
+    socketRef.current.on("connect", () => {
+      console.log("✅ WebSocket connected successfully!");
+    });
+
+    socketRef.current.on("connect_error", (error) => {
+      console.error("❌ WebSocket connection error:", error);
+    });
+
+    socketRef.current.on("disconnect", (reason) => {
+      console.log("⚠️ WebSocket disconnected:", reason);
+    });
+
+    socketRef.current.on("interviewer_chunk", (data) => {
+      console.log("Received chunk:", data.chunk); // Debug log
+      
+      // Update buffer immediately
+      const newContent = questionBufferRef.current + data.chunk;
+      questionBufferRef.current = newContent;
+      
+      // Force synchronous rendering to show each chunk immediately
+      flushSync(() => {
+        setIsLoading(false);
+        
+        // If this is the first chunk, add a new question to chat history
+        if (newContent === data.chunk) {
+          console.log("First chunk - creating new message");
+          setChatHistory((prev) => [
+            ...prev,
+            {
+              type: "question",
+              content: data.chunk,
+              timestamp: new Date().toLocaleTimeString(),
+            },
+          ]);
+        } else {
+          // Update the last question in chat history with accumulated chunks
+          console.log("Updating existing message with:", newContent);
+          setChatHistory((prev) => {
+            if (prev.length === 0) return prev;
+            const last = prev[prev.length - 1];
+            if (last.type === "question") {
+              return [
+                ...prev.slice(0, -1),
+                { ...last, content: newContent },
+              ];
+            }
+            return prev;
+          });
+        }
+      });
+      
+      // Reset buffer after stream completes
+      if (chunkTimeoutRef.current) clearTimeout(chunkTimeoutRef.current);
+      chunkTimeoutRef.current = setTimeout(() => {
+        console.log("Stream complete, resetting buffer");
+        questionBufferRef.current = "";
+      }, 500);
+    });
+
+    // Handle clear_buffer event (for fallback streaming)
+    socketRef.current.on("clear_buffer", (data) => {
+      console.log("Clearing buffer for fresh start");
+      questionBufferRef.current = "";
+      // Remove the last incomplete message if exists
+      flushSync(() => {
+        setChatHistory((prev) => {
+          if (prev.length === 0) return prev;
+          const last = prev[prev.length - 1];
+          if (last.type === "question" && last.content.length > 0) {
+            return prev.slice(0, -1);
+          }
+          return prev;
+        });
+      });
+    });
+
+    socketRef.current.on("interviewer_message", (data) => {
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          type: "question",
+          content: data.message,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+    });
+
+    socketRef.current.on("user_message", (data) => {
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          type: "answer",
+          content: data.message,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+    });
+
+    return () => {
+      socketRef.current?.disconnect();
+      if (chunkTimeoutRef.current) clearTimeout(chunkTimeoutRef.current);
+    };
+  }, []);
+
+  // Autoscroll effect (run when chat history changes)
+  useEffect(() => {
+    if (chatBoxRef.current) {
+      chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight;
+    }
+  }, [chatHistory]);
 
   // --- Dynamic round mapping ---
   const roundOptions: Record<string, { value: string; label: string }[]> = {
@@ -175,14 +302,26 @@ const AIInterview: React.FC = () => {
 
   const submitAnswer = async () => {
     if (!sessionId || !userInput.trim()) return;
-
     setIsLoading(true);
-
+    
+    // Add user answer to chat history immediately
+    setChatHistory((prev) => [
+      ...prev,
+      {
+        type: "answer",
+        content: userInput,
+        timestamp: new Date().toLocaleTimeString(),
+      },
+    ]);
+    
+    const currentAnswer = userInput;
+    setUserInput("");
+    
     try {
+      // Send answer to backend via HTTP to trigger next question
       const formData = new FormData();
       formData.append("session_id", sessionId);
-      formData.append("user_answer", userInput);
-
+      formData.append("user_answer", currentAnswer);
       const res = await fetch("http://localhost:5000/interview/next_question", {
         method: "POST",
         body: formData,
@@ -193,11 +332,6 @@ const AIInterview: React.FC = () => {
         setChatHistory((prev) => [
           ...prev,
           {
-            type: "answer",
-            content: userInput,
-            timestamp: new Date().toLocaleTimeString(),
-          },
-          {
             type: "question",
             content: data.message,
             timestamp: new Date().toLocaleTimeString(),
@@ -207,36 +341,19 @@ const AIInterview: React.FC = () => {
         setCurrentQuestion(data.message);
         await getImprovements(sessionId);
         setSessionId(null);
-        setUserInput("");
         return;
       }
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-
-      setChatHistory((prev) => [
-        ...prev,
-        {
-          type: "answer",
-          content: userInput,
-          timestamp: new Date().toLocaleTimeString(),
-        },
-        {
-          type: "question",
-          content: data.question,
-          timestamp: new Date().toLocaleTimeString(),
-        },
-      ]);
-      setCurrentQuestion(data.question);
+      // Increment question count when we receive a new question
       setQuestionCount((prev) => prev + 1);
-      setUserInput("");
+      
+      // The next question will be received via WebSocket and handled by the event listener
     } catch (err: any) {
       toast({
         title: "Error submitting answer",
         description: err.message || "Could not proceed to next question.",
         variant: "destructive",
       });
-    } finally {
       setIsLoading(false);
     }
   };
@@ -475,19 +592,54 @@ const AIInterview: React.FC = () => {
                 </CardContent>
               </Card>
 
-              {/* Current Question */}
+              {/* Chat History + Answer Input at Bottom */}
               <Card className="card-elevated animate-slide-up">
                 <CardHeader>
-                  <CardTitle className="flex items-center space-x-2">
-                    <MessageCircle className="h-5 w-5" />
-                    <span>Current Question</span>
-                  </CardTitle>
+                  <CardTitle>Interview Progress</CardTitle>
                 </CardHeader>
-                <CardContent>
-                  <div className="text-lg leading-relaxed mb-6">
-                    {currentQuestion}
+                <CardContent className="flex flex-col h-96">
+                  <div ref={chatBoxRef} className="space-y-4 overflow-y-auto px-2 flex-1" style={{height: '520px'}}>
+                    {chatHistory.map((item, index) => (
+                      <div
+                        key={index}
+                        className={`flex ${item.type === "question" ? "justify-start" : "justify-end"}`}
+                      >
+                        <div
+                          className={`max-w-[70%] p-3 rounded-xl shadow-sm text-sm ${
+                            item.type === "question"
+                              ? "bg-primary/10 text-primary border border-primary/20"
+                              : "bg-muted text-foreground border border-muted-foreground/10"
+                          }`}
+                        >
+                          <div className="flex items-center mb-1">
+                            <span className="font-semibold mr-2">
+                              {item.type === "question" ? "AI Interviewer" : "You"}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {item.timestamp}
+                            </span>
+                          </div>
+                          <div>{item.content}</div>
+                        </div>
+                      </div>
+                    ))}
+                    {/* Chat-style loading indicator */}
+                    {isLoading && (
+                      <div className="flex justify-start animate-fade-in">
+                        <div className="max-w-[70%] p-3 rounded-xl shadow-sm bg-primary/10 text-primary border border-primary/20">
+                          <div className="flex items-center space-x-2">
+                            <span className="font-semibold">AI Interviewer</span>
+                            <div className="flex space-x-1">
+                              <div className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{animationDelay: '0ms'}}></div>
+                              <div className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{animationDelay: '150ms'}}></div>
+                              <div className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{animationDelay: '300ms'}}></div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex flex-col space-y-2">
+                  <div className="flex flex-col space-y-2 pt-2">
                     <Input
                       value={userInput}
                       onChange={(e) => setUserInput(e.target.value)}
@@ -500,41 +652,10 @@ const AIInterview: React.FC = () => {
                     <Button
                       onClick={submitAnswer}
                       className="btn-gradient"
-                      disabled={isLoading || !userInput.trim()}
+                      disabled={!userInput.trim()}
                     >
-                      {isLoading ? "Loading..." : "Submit Answer"}
+                      Send
                     </Button>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Chat History */}
-              <Card className="card-elevated animate-slide-up">
-                <CardHeader>
-                  <CardTitle>Interview Progress</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4 max-h-64 overflow-y-auto">
-                    {chatHistory.map((item, index) => (
-                      <div
-                        key={index}
-                        className={`p-3 rounded-lg ${
-                          item.type === "question"
-                            ? "bg-primary/5 border-l-4 border-primary"
-                            : "bg-muted"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-sm font-medium">
-                            {item.type === "question" ? "AI Interviewer" : "You"}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {item.timestamp}
-                          </span>
-                        </div>
-                        <p className="text-sm">{item.content}</p>
-                      </div>
-                    ))}
                   </div>
                 </CardContent>
               </Card>
