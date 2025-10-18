@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { MessageCircle, Pause, RotateCcw, Clock, Upload } from "lucide-react";
+import { MessageCircle, Pause, RotateCcw, Clock, Upload, Volume2, VolumeX } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 const AIInterview: React.FC = () => {
@@ -34,11 +34,88 @@ const AIInterview: React.FC = () => {
   const [userInput, setUserInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [improvements, setImprovements] = useState<string | null>(null);
+  const [isVoiceEnabled, setIsVoiceEnabled] = useState(true);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { toast } = useToast();
   const socketRef = useRef<Socket | null>(null);
   const questionBufferRef = useRef<string>("");
   const chunkTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Text-to-Speech using Google Cloud TTS API
+  const speakText = async (text: string) => {
+    if (!isVoiceEnabled || !text.trim()) {
+      console.log("Voice disabled or empty text, skipping TTS");
+      return;
+    }
+
+    try {
+      console.log("🎙️ Generating speech for:", text.substring(0, 100) + "...");
+      setIsSpeaking(true);
+
+      // Call backend TTS API
+      const response = await fetch("http://localhost:5000/interview/text-to-speech", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ text }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error("TTS API Error:", response.status, errorText);
+        throw new Error(`TTS request failed: ${response.status}`);
+      }
+
+      const data = await response.json();
+      console.log("✅ Received audio data from backend");
+      
+      // Create and play audio
+      const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
+      audioRef.current = audio;
+
+      audio.onended = () => {
+        console.log("✅ Speech completed");
+        setIsSpeaking(false);
+      };
+
+      audio.onerror = (err) => {
+        console.error("❌ Audio playback error:", err);
+        setIsSpeaking(false);
+      };
+
+      console.log("🔊 Starting audio playback...");
+      await audio.play();
+      console.log("🔊 Audio is playing");
+    } catch (error) {
+      console.error("❌ Error in TTS:", error);
+      setIsSpeaking(false);
+      toast({
+        title: "Voice Error",
+        description: error instanceof Error ? error.message : "Failed to generate speech",
+        variant: "destructive",
+      });
+    }
+  };
+
+  // Stop any ongoing speech
+  const stopSpeaking = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    setIsSpeaking(false);
+  };
+
+  // Toggle voice on/off
+  const toggleVoice = () => {
+    if (isSpeaking) {
+      stopSpeaking();
+    }
+    setIsVoiceEnabled(!isVoiceEnabled);
+  };
 
   // WebSocket connection setup (run once)
   useEffect(() => {
@@ -105,7 +182,15 @@ const AIInterview: React.FC = () => {
       if (chunkTimeoutRef.current) clearTimeout(chunkTimeoutRef.current);
       chunkTimeoutRef.current = setTimeout(() => {
         console.log("Stream complete, resetting buffer");
+        const finalQuestion = questionBufferRef.current;
         questionBufferRef.current = "";
+        
+        // Speak the complete question after a short delay
+        if (finalQuestion) {
+          setTimeout(() => {
+            speakText(finalQuestion);
+          }, 300);
+        }
       }, 500);
     });
 
@@ -586,6 +671,19 @@ const AIInterview: React.FC = () => {
                         onClick={() => setInterviewTime(0)}
                       >
                         <RotateCcw className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={toggleVoice}
+                        className={isVoiceEnabled ? "bg-green-50" : ""}
+                        title={isVoiceEnabled ? "Voice Enabled" : "Voice Disabled"}
+                      >
+                        {isVoiceEnabled ? (
+                          <Volume2 className={`h-4 w-4 ${isSpeaking ? "animate-pulse text-green-600" : ""}`} />
+                        ) : (
+                          <VolumeX className="h-4 w-4" />
+                        )}
                       </Button>
                     </div>
                   </div>
