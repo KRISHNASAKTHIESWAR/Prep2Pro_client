@@ -244,11 +244,12 @@ const AIInterview: React.FC = () => {
     if (
       !interviewConfig.domain ||
       !interviewConfig.experience ||
-      !interviewConfig.position
+      !interviewConfig.position.trim() ||
+      !interviewConfig.resumeFile
     ) {
       toast({
         title: "Missing information",
-        description: "Please fill in all required fields.",
+        description: "Please fill in all fields and upload your resume.",
         variant: "destructive",
       });
       return;
@@ -265,8 +266,8 @@ const AIInterview: React.FC = () => {
       const formData = new FormData();
       formData.append("domain", interviewConfig.domain);
       formData.append("type", interviewConfig.experience);
-      if (interviewConfig.resumeFile)
-        formData.append("resume", interviewConfig.resumeFile);
+      formData.append("position", interviewConfig.position);
+      formData.append("resume", interviewConfig.resumeFile);
 
       const { data } = await post("/interview/initialize", { body: formData, headers: aiHeaders() });
 
@@ -501,7 +502,7 @@ const AIInterview: React.FC = () => {
                   </div>
                   {/* Resume input */}
                   <div>
-                    <Label htmlFor="resume">Upload Resume (Optional)</Label>
+                    <Label htmlFor="resume">Upload Resume (PDF)</Label>
                     <div className="mt-2">
                       <input
                         type="file"
@@ -516,7 +517,7 @@ const AIInterview: React.FC = () => {
                           <p className="text-sm">
                             {interviewConfig.resumeFile
                               ? interviewConfig.resumeFile.name
-                              : "Upload for context-based questions"}
+                              : "Your interview questions are based on this"}
                           </p>
                         </div>
                       </label>

@@ -79,6 +79,14 @@ const ATSChecker = () => {
     return "text-destructive";
   };
 
+  // The three parts add up to the overall score out of 100
+  const breakdown = results?.["ats-score-breakdown"];
+  const scoreParts = [
+    { label: "Keyword Match", score: Number(breakdown?.["keyword-score"] || 0) * 50, max: 50 },
+    { label: "Grammar", score: Number(breakdown?.["grammar-score"] || 0), max: 30 },
+    { label: "Layout", score: Number(breakdown?.["layout-score"] || 0), max: 20 },
+  ];
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-background to-muted py-20">
       <div className="container mx-auto px-4 sm:px-6 lg:px-8">
@@ -200,25 +208,14 @@ const ATSChecker = () => {
         </CardHeader>
         <CardContent className="space-y-6">
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">Grammar Score</span>
-              <span className={`font-bold ${getScoreColor(Number(results["ats-score-breakdown"]?.["grammar-score"] || 0))}`}>
-                {Number(results["ats-score-breakdown"]?.["grammar-score"] || 0).toFixed(1)}%
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">Keyword Score</span>
-              <span className={`font-bold ${getScoreColor(Number(results["ats-score-breakdown"]?.["keyword-score"]) * 100)}`}>
-                {(Number(results["ats-score-breakdown"]?.["keyword-score"] || 0) * 100).toFixed(1)}%
-
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">Layout Score</span>
-              <span className={`font-bold ${getScoreColor(Number(results["ats-score-breakdown"]?.["layout-score"] || 0))}`}>
-                {Number(results["ats-score-breakdown"]?.["layout-score"] || 0).toFixed(1)}%
-              </span>
-            </div>
+            {scoreParts.map(({ label, score, max }) => (
+              <div key={label} className="flex items-center justify-between">
+                <span className="font-semibold">{label}</span>
+                <span className={`font-bold ${getScoreColor((score / max) * 100)}`}>
+                  {score.toFixed(1)} / {max}
+                </span>
+              </div>
+            ))}
           </div>
         </CardContent>
       </Card>
