@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/select";
 import { MessageCircle, Pause, RotateCcw, Clock, Upload, Volume2, VolumeX } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { API_URL, aiHeaders, loadAISettings, openAISettings, post } from "@/lib/api";
 
 const AIInterview: React.FC = () => {
   const chatBoxRef = useRef<HTMLDivElement | null>(null);
@@ -40,7 +41,8 @@ const AIInterview: React.FC = () => {
   const { toast } = useToast();
   const socketRef = useRef<Socket | null>(null);
   const questionBufferRef = useRef<string>("");
-  const chunkTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const isAwaitingQuestionRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // Text-to-Speech using Google Cloud TTS API
@@ -55,21 +57,10 @@ const AIInterview: React.FC = () => {
       setIsSpeaking(true);
 
       // Call backend TTS API
-      const response = await fetch("http://localhost:5000/interview/text-to-speech", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+      const { data } = await post("/interview/text-to-speech", {
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("TTS API Error:", response.status, errorText);
-        throw new Error(`TTS request failed: ${response.status}`);
-      }
-
-      const data = await response.json();
       console.log("✅ Received audio data from backend");
       
       // Create and play audio
@@ -119,7 +110,7 @@ const AIInterview: React.FC = () => {
 
   // WebSocket connection setup (run once)
   useEffect(() => {
-    socketRef.current = io("http://localhost:5000", {
+    socketRef.current = io(API_URL, {
       transports: ['websocket', 'polling'], // Try websocket first, fallback to polling
       upgrade: true,
       reconnection: true,
@@ -140,8 +131,9 @@ const AIInterview: React.FC = () => {
     });
 
     socketRef.current.on("interviewer_chunk", (data) => {
-      console.log("Received chunk:", data.chunk); // Debug log
-      
+      // Ignore anything that is not part of the answer we are waiting for
+      if (!isAwaitingQuestionRef.current || data.session_id !== sessionIdRef.current) return;
+
       // Update buffer immediately
       const newContent = questionBufferRef.current + data.chunk;
       questionBufferRef.current = newContent;
@@ -152,7 +144,6 @@ const AIInterview: React.FC = () => {
         
         // If this is the first chunk, add a new question to chat history
         if (newContent === data.chunk) {
-          console.log("First chunk - creating new message");
           setChatHistory((prev) => [
             ...prev,
             {
@@ -163,7 +154,6 @@ const AIInterview: React.FC = () => {
           ]);
         } else {
           // Update the last question in chat history with accumulated chunks
-          console.log("Updating existing message with:", newContent);
           setChatHistory((prev) => {
             if (prev.length === 0) return prev;
             const last = prev[prev.length - 1];
@@ -177,65 +167,10 @@ const AIInterview: React.FC = () => {
           });
         }
       });
-      
-      // Reset buffer after stream completes
-      if (chunkTimeoutRef.current) clearTimeout(chunkTimeoutRef.current);
-      chunkTimeoutRef.current = setTimeout(() => {
-        console.log("Stream complete, resetting buffer");
-        const finalQuestion = questionBufferRef.current;
-        questionBufferRef.current = "";
-        
-        // Speak the complete question after a short delay
-        if (finalQuestion) {
-          setTimeout(() => {
-            speakText(finalQuestion);
-          }, 300);
-        }
-      }, 500);
-    });
-
-    // Handle clear_buffer event (for fallback streaming)
-    socketRef.current.on("clear_buffer", (data) => {
-      console.log("Clearing buffer for fresh start");
-      questionBufferRef.current = "";
-      // Remove the last incomplete message if exists
-      flushSync(() => {
-        setChatHistory((prev) => {
-          if (prev.length === 0) return prev;
-          const last = prev[prev.length - 1];
-          if (last.type === "question" && last.content.length > 0) {
-            return prev.slice(0, -1);
-          }
-          return prev;
-        });
-      });
-    });
-
-    socketRef.current.on("interviewer_message", (data) => {
-      setChatHistory((prev) => [
-        ...prev,
-        {
-          type: "question",
-          content: data.message,
-          timestamp: new Date().toLocaleTimeString(),
-        },
-      ]);
-    });
-
-    socketRef.current.on("user_message", (data) => {
-      setChatHistory((prev) => [
-        ...prev,
-        {
-          type: "answer",
-          content: data.message,
-          timestamp: new Date().toLocaleTimeString(),
-        },
-      ]);
     });
 
     return () => {
       socketRef.current?.disconnect();
-      if (chunkTimeoutRef.current) clearTimeout(chunkTimeoutRef.current);
     };
   }, []);
 
@@ -319,6 +254,11 @@ const AIInterview: React.FC = () => {
       return;
     }
 
+    if (!loadAISettings()) {
+      openAISettings();
+      return;
+    }
+
     setIsLoading(true);
 
     try {
@@ -328,13 +268,9 @@ const AIInterview: React.FC = () => {
       if (interviewConfig.resumeFile)
         formData.append("resume", interviewConfig.resumeFile);
 
-      const res = await fetch("http://localhost:5000/interview/initialize", {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const { data } = await post("/interview/initialize", { body: formData, headers: aiHeaders() });
 
+      sessionIdRef.current = data.session_id;
       setSessionId(data.session_id);
       setIsInterviewActive(true);
       setQuestionCount(1);
@@ -371,24 +307,23 @@ const AIInterview: React.FC = () => {
       const formData = new FormData();
       formData.append("session_id", currSessionId);
 
-      const res = await fetch("http://localhost:5000/interview/improvements", {
-        method: "POST",
-        body: formData,
+      const { data } = await post("/interview/improvements", { body: formData, headers: aiHeaders() });
+      setImprovements(data.improvements);
+    } catch (err) {
+      toast({
+        title: "Could not generate feedback",
+        description: err instanceof Error ? err.message : "Please try again.",
+        variant: "destructive",
       });
-      const data = await res.json();
-
-      if (res.ok && data.improvements) {
-        setImprovements(data.improvements);
-      }
-    } catch {
-      // Optional toast for failure
     }
   };
 
   const submitAnswer = async () => {
-    if (!sessionId || !userInput.trim()) return;
+    if (!sessionId || !userInput.trim() || isAwaitingQuestionRef.current) return;
     setIsLoading(true);
     
+    const historyBeforeAnswer = chatHistory;
+
     // Add user answer to chat history immediately
     setChatHistory((prev) => [
       ...prev,
@@ -401,27 +336,34 @@ const AIInterview: React.FC = () => {
     
     const currentAnswer = userInput;
     setUserInput("");
-    
+    questionBufferRef.current = "";
+    isAwaitingQuestionRef.current = true;
+
+    // Show the full text, replacing whatever has streamed in so far
+    const showInterviewerMessage = (content: string) => {
+      const hasStreamed = questionBufferRef.current !== "";
+      isAwaitingQuestionRef.current = false;
+      questionBufferRef.current = "";
+      setChatHistory((prev) => [
+        ...(hasStreamed ? prev.slice(0, -1) : prev),
+        { type: "question", content, timestamp: new Date().toLocaleTimeString() },
+      ]);
+    };
+
     try {
       // Send answer to backend via HTTP to trigger next question
       const formData = new FormData();
       formData.append("session_id", sessionId);
       formData.append("user_answer", currentAnswer);
-      const res = await fetch("http://localhost:5000/interview/next_question", {
-        method: "POST",
+      if (socketRef.current?.id) formData.append("socket_id", socketRef.current.id);
+      const { status, data } = await post("/interview/next_question", {
         body: formData,
+        headers: aiHeaders(),
+        accept: [408], // the interview has concluded
       });
 
-      if (res.status === 408) {
-        const data = await res.json();
-        setChatHistory((prev) => [
-          ...prev,
-          {
-            type: "question",
-            content: data.message,
-            timestamp: new Date().toLocaleTimeString(),
-          },
-        ]);
+      if (status === 408) {
+        showInterviewerMessage(data.message);
         setIsInterviewActive(false);
         setCurrentQuestion(data.message);
         await getImprovements(sessionId);
@@ -429,16 +371,20 @@ const AIInterview: React.FC = () => {
         return;
       }
 
-      // Increment question count when we receive a new question
+      showInterviewerMessage(data.question);
       setQuestionCount((prev) => prev + 1);
-      
-      // The next question will be received via WebSocket and handled by the event listener
+      speakText(data.question);
     } catch (err: any) {
+      // Put things back so the same answer can be sent again
+      setChatHistory(historyBeforeAnswer);
+      setUserInput(currentAnswer);
       toast({
         title: "Error submitting answer",
         description: err.message || "Could not proceed to next question.",
         variant: "destructive",
       });
+    } finally {
+      isAwaitingQuestionRef.current = false;
       setIsLoading(false);
     }
   };

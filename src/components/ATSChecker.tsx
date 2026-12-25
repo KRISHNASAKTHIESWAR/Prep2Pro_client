@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Upload, FileText, TrendingUp, AlertCircle, CheckCircle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { aiHeaders, loadAISettings, openAISettings, post } from "@/lib/api";
 
 const ATSChecker = () => {
   const [file, setFile] = useState<File | null>(null);
@@ -41,6 +42,11 @@ const ATSChecker = () => {
     return;
   }
 
+  if (!loadAISettings()) {
+    openAISettings();
+    return;
+  }
+
   setIsAnalyzing(true);
   setResults(null);
 
@@ -49,17 +55,7 @@ const ATSChecker = () => {
     formData.append("resume", file);
     formData.append("job_description", jobDescription);
 
-    const response = await fetch("http://localhost:5000/resume/evaluate_resume", {
-      method: "POST",
-      body: formData,
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || "Failed to analyze resume");
-    }
-
-    const data = await response.json();
+    const { data } = await post("/resume/evaluate_resume", { body: formData, headers: aiHeaders() });
     setResults(data);
 
     toast({

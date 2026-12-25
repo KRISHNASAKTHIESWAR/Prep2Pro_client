@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Menu, X, FileText, MessageCircle, User, Home } from "lucide-react";
+import { Menu, X, FileText, MessageCircle, User, Home, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import AISettings from "@/components/AISettings";
+import { openAISettings } from "@/lib/api";
 
 const Navigation = () => {
   const [isOpen, setIsOpen] = useState(false);
@@ -51,6 +53,10 @@ const Navigation = () => {
 
           {/* Desktop CTA */}
           <div className="hidden md:flex items-center space-x-4">
+            <Button variant="ghost" size="sm" onClick={openAISettings}>
+              <KeyRound className="h-4 w-4 mr-2" />
+              AI Settings
+            </Button>
             <Button variant="outline" size="sm" asChild>
               <Link to="/login">Sign In</Link>
             </Button>
@@ -95,6 +101,17 @@ const Navigation = () => {
                 );
               })}
               <div className="flex flex-col space-y-2 pt-4 border-t border-border mt-4">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setIsOpen(false);
+                    openAISettings();
+                  }}
+                >
+                  <KeyRound className="h-4 w-4 mr-2" />
+                  AI Settings
+                </Button>
                 <Button variant="outline" size="sm" asChild>
                   <Link to="/login">Sign In</Link>
                 </Button>
@@ -106,6 +123,7 @@ const Navigation = () => {
           </div>
         )}
       </div>
+      <AISettings />
     </nav>
   );
 };
